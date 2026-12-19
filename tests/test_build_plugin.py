@@ -16,7 +16,7 @@ def test_build_produces_valid_python():
     source = build_plugin.build()
     ast.parse(source)  # raises SyntaxError if malformed
     # compile() also enforces rules ast.parse does not, such as __future__ imports only at the top.
-    compile(source, "fabrouter_orcaslicer_plugin.py", "exec")
+    compile(source, "fabrouter_orcaslicer_plugin_any.py", "exec")
 
 
 def test_build_strips_sibling_package_import():

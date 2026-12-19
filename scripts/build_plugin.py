@@ -13,7 +13,7 @@ shim that only matters for the split-file, test-friendly layout) removed.
 
 Usage:
     python3 scripts/build_plugin.py
-    -> writes dist/fabrouter_orcaslicer_plugin.py
+    -> writes dist/fabrouter_orcaslicer_plugin_any.py
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CLIENT_PY = ROOT / "fabrouter_client" / "client.py"
 STL_EXPORT_PY = ROOT / "fabrouter_client" / "stl_export.py"
 PLUGIN_PY = ROOT / "orca_plugin" / "fabrouter_plugin.py"
-OUT = ROOT / "dist" / "fabrouter_orcaslicer_plugin.py"
+OUT = ROOT / "dist" / "fabrouter_orcaslicer_plugin_any.py"
 
 CLIENT_EXPORTS = [
     "DEFAULT_URL",

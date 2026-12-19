@@ -100,7 +100,7 @@ def load_plugin(monkeypatch, objects: list, bundled: bool = False):
         import build_plugin
 
         plugin = types.ModuleType("fabrouter_bundle_under_test")
-        exec(compile(build_plugin.build(), "fabrouter_orcaslicer_plugin.py", "exec"), plugin.__dict__)
+        exec(compile(build_plugin.build(), "fabrouter_orcaslicer_plugin_any.py", "exec"), plugin.__dict__)
     else:
         monkeypatch.syspath_prepend(str(ROOT))
         spec = importlib.util.spec_from_file_location("fabrouter_plugin_under_test", ROOT / "orca_plugin" / "fabrouter_plugin.py")

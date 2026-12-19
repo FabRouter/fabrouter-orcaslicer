@@ -39,17 +39,18 @@ self-contained file instead of relying on that:
 
 ```bash
 python3 scripts/build_plugin.py
-# writes dist/fabrouter_orcaslicer_plugin.py
+# writes dist/fabrouter_orcaslicer_plugin_any.py
 ```
 
-Side-load `dist/fabrouter_orcaslicer_plugin.py`. OrcaSlicer will show a
+Side-load `dist/fabrouter_orcaslicer_plugin_any.py`. OrcaSlicer will show a
 permission prompt naming the one network target the plugin declares
 (`https://fabrouter.vbottechnologies.com/mcp`, via
 `orca.request_permissions(network_http=[...])`) -- accept it or the
 plugin fails to load. No other permission (filesystem, process, sockets)
 is requested.
 On first activation OrcaSlicer installs `numpy` for the plugin (declared
-in its metadata), which takes a few seconds.
+in its metadata, downloaded from PyPI by OrcaSlicer's bundled `uv`), which
+takes a few seconds.
 
 To run it: tick the plugin to activate it, expand its row, and click the
 Run arrow on "FabRouter: Check & Price (3D Printing)".
@@ -92,9 +93,11 @@ tests/
   test_plugin_flow.py     the plugin's options -> check -> results flow, against a fake orca module
 docs/
   orcaslicer-results.jpg  the results window in OrcaSlicer 2.5.4
+  icon.png                plugin icon (the FabRouter logo)
   test_client_live.py     OPT-IN: real call to the hosted server (FABROUTER_LIVE=1)
 dist/
-  fabrouter_orcaslicer_plugin.py   generated; this is the file you side-load
+  fabrouter_orcaslicer_plugin_any.py   generated; this is the file you side-load
+                                       (`_any` = any OS, the suffix Orca Cloud expects)
 ```
 
 ## Running the tests
