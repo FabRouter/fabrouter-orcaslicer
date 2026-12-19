@@ -103,25 +103,25 @@ FABROUTER_LIVE=1 python3 -m pytest tests/test_client_live.py -v
 
 This plugin was built by reading the OrcaSlicer wiki
 (`orcaslicer.com/wiki/developer_reference/plugin_development/*`) and the
-FabRouter source (`fx-cfg/src/fabrouter/server.py`,
-`fx-cfg/llms.txt`) -- **no real OrcaSlicer install was available to run
+FabRouter source (`fabrouter/src/fabrouter/server.py`,
+`fabrouter/llms.txt`) -- **no real OrcaSlicer install was available to run
 this plugin against**, so the FabRouter-calling half is fully tested
 (including one live call to the hosted server) while the OrcaSlicer-glue
 half is grounded in the docs but not exercised end to end.
 
 **Verified directly against FabRouter's own source/docs and a live call:**
 - `check_part(process, step_base64, ...)` and `estimate_cost(process, step_base64, quantity, country, ...)`
-  signatures, `fx-cfg/src/fabrouter/server.py:552-581` and `:1684-1743`.
-  `step_base64` max 3 MB (`fx-cfg/src/fabrouter/server.py:143`); STL/3MF
+  signatures, `fabrouter/src/fabrouter/server.py:552-581` and `:1684-1743`.
+  `step_base64` max 3 MB (`fabrouter/src/fabrouter/server.py:143`); STL/3MF
   meshes only work for `fdm`/`sls_mjf` (same file, `:565-566`).
 - `check_part`'s return shape `{"ok": bool, "issues": [{code, severity,
   message, fix, location_mm?}], "facts": {...}}`, severities
-  `error`/`warning`/`info` (`fx-cfg/src/fabrouter/checker.py:4,41,56`).
+  `error`/`warning`/`info` (`fabrouter/src/fabrouter/checker.py:4,41,56`).
 - `estimate_cost`'s return shape, `unit_price`/`total` as `[low, high]`
   ranges, `currency`, `lead_time_business_days`
-  (`fx-cfg/src/fabrouter/pricing.py:783-809`).
+  (`fabrouter/src/fabrouter/pricing.py:783-809`).
 - `find_makers`'s signature and return shape
-  (`fx-cfg/src/fabrouter/server.py:613-674`).
+  (`fabrouter/src/fabrouter/server.py:613-674`).
 - The MCP JSON-RPC calling convention (headers, `_meta`, tools/call
   envelope, SSE-or-JSON response) -- this is exactly what the task brief
   specified as "verified working today"; `fabrouter_client/client.py` was
