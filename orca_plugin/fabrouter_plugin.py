@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.9"
-# dependencies = []
+# dependencies = ["numpy"]
 #
 # [tool.orcaslicer.plugin]
 # name = "FabRouter Manufacturability Check"
@@ -16,12 +16,11 @@ This file is the UI glue between OrcaSlicer's documented plugin API and the
 tested, dependency-free ``fabrouter_client`` package (see
 ``fabrouter_client/client.py`` and ``fabrouter_client/stl_export.py``).
 Everything that touches the network or builds STL bytes is already covered
-by ``tests/`` and runs with plain ``pytest`` outside OrcaSlicer. This file
-itself has NOT been run inside a real OrcaSlicer install (none was
-available to test against) -- see the README's "What is verified /
-unverified" section for the exact list of calls below that are grounded in
-the published docs (orcaslicer.com/wiki/developer_reference/plugin_development)
-versus inferred.
+by ``tests/`` and runs with plain ``pytest`` outside OrcaSlicer. The orca API
+calls below were checked against the API that OrcaSlicer 2.5.4 itself
+reports (``dir()`` and docstrings of the ``orca`` module, read inside the
+app), and ``tests/test_plugin_flow.py`` runs this file against a fake
+``orca`` module.
 
 What it does
 ------------
@@ -39,16 +38,15 @@ What it does
 4. Shows pass/warn/fail issues (with their ``fix`` text), the rough price
    range, and a "these are estimates, not quotes" note in a result dialog.
 
-Known limitation (unverified): the documented host API
-(``orca.host.model().objects()``) has no plate-level accessor, so this
-exports every object/instance currently in the model, not only those on
-the active plate -- OrcaSlicer's plugin docs do not describe a way to tell
-them apart. See the README.
+Known limitation: the host API exposes ``Model.current_plate_index`` but no
+way to tell which plate an object sits on, so this exports every printable
+instance in the model, not only those on the active plate. See the README.
 """
 
 from __future__ import annotations
 
 import html
+import json
 
 import orca  # provided by the OrcaSlicer host; not installable via pip
 
@@ -102,9 +100,12 @@ OPTIONS_PAGE = """
     file (no personal data) only after you click the button below.
   </p>
   <button id="go">Check &amp; price</button>
+  <p id="busy" class="note" hidden>Checking with FabRouter, this takes a few seconds&hellip;</p>
   <script>
     document.getElementById('go').addEventListener('click', function () {
-      orca.submit({
+      this.disabled = true;
+      document.getElementById('busy').hidden = false;
+      window.orca.submit({
         process: document.getElementById('process').value,
         quantity: document.getElementById('quantity').value,
         country: document.getElementById('country').value
@@ -116,16 +117,59 @@ OPTIONS_PAGE = """
 """
 
 
-def _collect_options():
-    """Modal options dialog. Returns the submitted dict, or None if the
-    user closed it without clicking the button (per the documented
-    ``orca.host.ui.show_dialog``: it returns ``orca.submit()``'s payload,
-    or ``None`` if dismissed). Nothing is sent to FabRouter before this
-    returns a non-None value.
+# UiWindow handles must stay referenced while their windows are open.
+_open_windows: list = []
+
+
+def _show_window(page: str, title: str, width: int, height: int, on_submit=None, modal: bool = False):
+    """Open an HTML window with ``orca.host.ui.create_window``. The page's
+    ``window.orca.submit(obj)`` calls ``on_submit(obj)`` on the UI thread.
     """
-    return orca.host.ui.show_dialog(
-        html=OPTIONS_PAGE, title="FabRouter", width=480, height=440
+    ui = orca.host.ui
+    window = ui.create_window(
+        page,
+        title=title,
+        width=width,
+        height=height,
+        on_submit=on_submit,
+        on_close=lambda *_: _forget(window_ref),
+        style=ui.WINDOW_MODAL if modal else ui.WINDOW_MODELESS,
     )
+    window_ref = window
+    _open_windows.append(window)
+    return window
+
+
+def _forget(window) -> None:
+    if window in _open_windows:
+        _open_windows.remove(window)
+
+
+def _close(window) -> None:
+    try:
+        is_open = window.is_open
+        if callable(is_open):
+            is_open = is_open()
+        if is_open:
+            window.close()
+    except Exception:
+        pass  # already gone; nothing to clean up
+
+
+def _as_options(data) -> dict | None:
+    """The submit payload arrives as a dict, or as JSON text on some hosts."""
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return None
+    return data if isinstance(data, dict) else None
+
+
+def _matmul4(a, b) -> list[list[float]]:
+    rows_a = [[float(x) for x in row] for row in a]
+    rows_b = [[float(x) for x in row] for row in b]
+    return [[sum(rows_a[i][k] * rows_b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
 
 
 def _mesh_world_triangles(volume, instance):
@@ -137,9 +181,7 @@ def _mesh_world_triangles(volume, instance):
     mesh = volume.mesh()
     vertices = mesh.vertices()
     indices = mesh.triangles()
-    # The docs' own worked example multiplies instance.matrix() @ volume.matrix();
-    # Python's `@` needs numpy arrays, which is what the host API already returns here.
-    combined = instance.matrix() @ volume.matrix()
+    combined = _matmul4(instance.matrix(), volume.matrix())
     return stl_export.mesh_to_world_triangles(vertices, indices, combined)
 
 
@@ -151,15 +193,22 @@ def _export_model_stl_bytes() -> bytes:
     model = orca.host.model()
     triangles: list = []
     for obj in model.objects():
-        instances = obj.instances()
-        if not instances:
-            continue
-        for instance in instances:
+        for instance in obj.instances():
+            if not _flag(instance, "is_printable", True):
+                continue
             for volume in obj.volumes():
+                # Modifiers, support blockers and negative volumes are not printed geometry.
+                if not _flag(volume, "is_model_part", True):
+                    continue
                 triangles.extend(_mesh_world_triangles(volume, instance))
     if not triangles:
         raise RuntimeError("no printable geometry found on the plate")
     return stl_export.write_binary_stl(triangles)
+
+
+def _flag(obj, name: str, default: bool) -> bool:
+    value = getattr(obj, name, default)
+    return bool(value() if callable(value) else value)
 
 
 def _issue_rows_html(issues: list) -> str:
@@ -270,99 +319,93 @@ class FabRouterCheckAndPrice(orca.script.ScriptPluginCapabilityBase):
         return "FabRouter: Check & Price (3D Printing)"
 
     def execute(self):
-        options = _collect_options()
-        if not options:
-            return orca.ExecutionResult.skipped("cancelled by user")
+        state: dict = {}
 
-        process = str(options.get("process") or "fdm")
-        if process not in ("fdm", "sls_mjf"):
-            process = "fdm"
+        def on_submit(data) -> None:
+            options = _as_options(data)
+            if options is None:
+                return
+            try:
+                _run_check(options)
+            finally:
+                _close(state["window"])
+
+        state["window"] = _show_window(
+            OPTIONS_PAGE, "FabRouter", 480, 440, on_submit=on_submit, modal=True
+        )
+        return orca.ExecutionResult.success("FabRouter options opened")
+
+
+def _error(text: str, icon: str = "error") -> None:
+    orca.host.ui.message(text, title="FabRouter", buttons="ok", icon=icon)
+
+
+def _run_check(options: dict) -> None:
+    """Export the model, call FabRouter and open the results window. Runs only
+    after the user clicked "Check & price" in the options window.
+    """
+    process = str(options.get("process") or "fdm")
+    if process not in ("fdm", "sls_mjf"):
+        process = "fdm"
+    try:
+        quantity = max(1, int(float(options.get("quantity") or 1)))
+    except (TypeError, ValueError):
+        quantity = 1
+    country = str(options.get("country") or "US").strip().upper()[:2] or "US"
+
+    try:
+        stl_bytes = _export_model_stl_bytes()
+    except Exception as exc:  # the model graph can fail in ways the API does not enumerate
+        _error(f"Could not read the current model: {exc}")
+        return
+
+    if len(stl_bytes) > fx.MAX_STEP_BYTES:
+        _error(
+            f"The exported mesh is {len(stl_bytes) / 1e6:.2f} MB, over FabRouter's 3 MB limit. "
+            "Simplify or split the model and try again.",
+            icon="warning",
+        )
+        return
+
+    step_b64 = fx.to_base64(stl_bytes)
+
+    try:
+        check = fx.check_part(process=process, step_base64=step_b64, base_url=FABROUTER_URL)
+        cost = fx.estimate_cost(
+            process=process,
+            step_base64=step_b64,
+            quantity=quantity,
+            country=country,
+            base_url=FABROUTER_URL,
+        )
+    except fx.FabRouterError as exc:
+        _error(f"FabRouter request failed: {exc}")
+        return
+
+    alt_process = None
+    alt_check = None
+    alt_cost = None
+    makers = None
+    oversize = any(i.get("code") == "TOO_BIG" for i in check.get("issues", []))
+    if process == "fdm" and (not check.get("ok") or oversize):
+        alt_process = "sls_mjf"
         try:
-            quantity = max(1, int(float(options.get("quantity") or 1)))
-        except (TypeError, ValueError):
-            quantity = 1
-        country = str(options.get("country") or "US").strip().upper()[:2] or "US"
-
-        try:
-            stl_bytes = _export_model_stl_bytes()
-        except (
-            Exception
-        ) as exc:  # the model graph can fail in ways the docs don't enumerate
-            orca.host.ui.message(
-                f"Could not read the current model: {exc}",
-                title="FabRouter",
-                buttons="ok",
-                icon="error",
-            )
-            return orca.ExecutionResult.skipped(f"model export failed: {exc}")
-
-        if len(stl_bytes) > fx.MAX_STEP_BYTES:
-            orca.host.ui.message(
-                f"The exported mesh is {len(stl_bytes) / 1e6:.2f} MB, over FabRouter's 3 MB limit. "
-                "Simplify or split the model and try again.",
-                title="FabRouter",
-                buttons="ok",
-                icon="warning",
-            )
-            return orca.ExecutionResult.skipped("model over FabRouter's 3 MB limit")
-
-        step_b64 = fx.to_base64(stl_bytes)
-
-        try:
-            check = fx.check_part(
-                process=process, step_base64=step_b64, base_url=FABROUTER_URL
-            )
-            cost = fx.estimate_cost(
-                process=process,
+            alt_check = fx.check_part(process=alt_process, step_base64=step_b64, base_url=FABROUTER_URL)
+            alt_cost = fx.estimate_cost(
+                process=alt_process,
                 step_base64=step_b64,
                 quantity=quantity,
                 country=country,
                 base_url=FABROUTER_URL,
             )
-        except fx.FabRouterError as exc:
-            orca.host.ui.message(
-                f"FabRouter request failed: {exc}",
-                title="FabRouter",
-                buttons="ok",
-                icon="error",
+            makers = fx.find_makers(
+                process=alt_process, country=country, quantity=quantity, base_url=FABROUTER_URL
             )
-            return orca.ExecutionResult.skipped(f"FabRouter request failed: {exc}")
+        except fx.FabRouterError:
+            pass  # the main FDM result still shows even if the sls_mjf suggestion fails
 
-        alt_process = None
-        alt_check = None
-        alt_cost = None
-        makers = None
-        issues = check.get("issues", [])
-        oversize = any(i.get("code") == "TOO_BIG" for i in issues)
-        if process == "fdm" and (not check.get("ok") or oversize):
-            alt_process = "sls_mjf"
-            try:
-                alt_check = fx.check_part(
-                    process=alt_process, step_base64=step_b64, base_url=FABROUTER_URL
-                )
-                alt_cost = fx.estimate_cost(
-                    process=alt_process,
-                    step_base64=step_b64,
-                    quantity=quantity,
-                    country=country,
-                    base_url=FABROUTER_URL,
-                )
-                makers = fx.find_makers(
-                    process=alt_process,
-                    country=country,
-                    quantity=quantity,
-                    base_url=FABROUTER_URL,
-                )
-            except fx.FabRouterError:
-                pass  # the main FDM result still shows even if the sls_mjf suggestion fails
-
-        html_out = _render_results_html(
-            process, check, cost, alt_process, alt_check, alt_cost, makers
-        )
-        orca.host.ui.show_dialog(
-            html=html_out, title="FabRouter results", width=680, height=600
-        )
-        return orca.ExecutionResult.success("FabRouter check complete")
+    html_out = _render_results_html(process, check, cost, alt_process, alt_check, alt_cost, makers)
+    _show_window(html_out, "FabRouter results", 680, 600)
 
 
 @orca.plugin
