@@ -1,31 +1,46 @@
 # orca-fabrouter
 
-An OrcaSlicer plugin that sends the model loaded in OrcaSlicer to
+An OrcaSlicer plugin that answers "can I print this on my own printer, and if
+not, who can?". It sends the model loaded in OrcaSlicer to
 [FabRouter](https://github.com/FabRouter/fabrouter) for a 3D-printing
-manufacturability check (FDM or SLS/MJF) and a rough price, and shows the
-result in the same window. Nothing is sent anywhere until the user clicks a
-button.
+manufacturability check and shows the result in the same window. Nothing is
+sent anywhere until the user clicks a button.
 
 ![FabRouter results in OrcaSlicer 2.5.4 for a block with a 0.4 mm fin](docs/orcaslicer-results.jpg)
 
 ## What it does
 
-1. **Options dialog** -- pick the process (FDM or SLS/MJF), quantity, and
-   buyer country. Nothing is sent to FabRouter before you click
-   "Check & price".
-2. **Export** -- reads the model currently loaded in OrcaSlicer via the
-   `orca.host` plugin API and builds a binary STL in world
-   coordinates, in pure Python. If the result is over FabRouter's 3 MB
-   limit, the plugin refuses with a clear message instead of sending it.
-3. **Check** -- calls FabRouter's `check_part` for the chosen process:
-   pass/warn/fail issues, each with its `fix` text.
-4. **Price** -- calls FabRouter's `estimate_cost` for the same process,
-   quantity and country: a rough price range and lead time. **These are
-   estimates, not quotes -- real prices commonly differ by ±50%.**
-5. **Fallback** -- if FDM fails the check or the part is oversize
-   (`TOO_BIG`), the plugin also checks SLS/MJF and, if that's worth
-   showing, calls `find_makers` for SLS/MJF services that reach the
-   buyer's country.
+The options window has two modes.
+
+**On my own printer** (the default):
+
+1. Fills in the build volume and nozzle of the printer selected in OrcaSlicer
+   (`printable_area`, `printable_height` and `nozzle_diameter`, read with
+   `orca.host.preset_bundle().full_config_value()`). If they cannot be read,
+   it shows editable defaults (256 mm, 0.4 mm) and says so. You can edit the
+   values either way.
+2. Exports the model (see "Export" below) and calls FabRouter's `check_part`
+   for FDM.
+3. Re-reads that result for your printer:
+   - each printable object is compared with your build volume, lying flat or
+     on its side, instead of a print shop's size limit;
+   - a wall thinner than your nozzle is an error (the slicer drops it), and a
+     wall under two nozzle widths is a warning (one line, weak);
+   - other FDM issues (overhangs, small holes and so on) are shown as they are.
+4. Shows "Prints on your printer", "...with warnings" or "Will not print well
+   on your printer". Only in the last case does it add a print-shop section:
+   FDM price for one part in your country, an SLS/MJF fallback if FDM fails,
+   and print services that ship there.
+
+**By a print shop**: the original flow. Pick FDM or SLS/MJF, a quantity and
+your country; it shows the check, a rough price and lead time, and if FDM
+fails or the part is oversize, an SLS/MJF check, price and makers.
+
+**Export**: reads the model through the `orca.host` plugin API and builds a
+binary STL in world coordinates, in pure Python. Over FabRouter's 3 MB limit,
+the plugin refuses with a clear message instead of sending it.
+
+Prices are **estimates, not quotes -- real prices commonly differ by ±50%.**
 
 ## Install (side-load)
 
@@ -65,14 +80,14 @@ It does not request filesystem, process, or raw-socket permissions.
 
 ## Privacy
 
-- Clicking "Check & price" sends your current model's geometry (as a
+- Clicking "Check" sends your current model's geometry (as a
   binary STL, built in-memory, never written to disk by this plugin) to
   the **hosted** FabRouter server at `https://fabrouter.vbottechnologies.com/mcp`,
   run by [FabRouter](https://github.com/FabRouter/fabrouter) (Apache-2.0).
   FabRouter's own docs state the hosted server keeps result files for
   about 24 hours and never runs user code.
-- Only the process, quantity, and two-letter country code you pick are
-  sent alongside the mesh -- no name, email, file path, or other personal
+- Only the process, quantity, and two-letter country code are sent alongside
+  the mesh (your printer's bed size and nozzle stay in the plugin) -- no name, email, file path, or other personal
   data.
 - The plugin itself stores nothing and makes no other network call.
 
@@ -104,7 +119,7 @@ dist/
 
 ```bash
 python3 -m pytest -q
-# 32 passed, 2 skipped   (the 2 skipped are the opt-in live test)
+# 41 passed, 2 skipped   (the 2 skipped are the opt-in live test)
 
 FABROUTER_LIVE=1 python3 -m pytest tests/test_client_live.py -v
 # makes one real call to the hosted FabRouter server with a generated STL cube
@@ -112,7 +127,17 @@ FABROUTER_LIVE=1 python3 -m pytest tests/test_client_live.py -v
 
 ## What is verified vs. unverified
 
-**Run inside a real OrcaSlicer 2.5.4 (macOS arm64), 2026-12-19:**
+**Home-printer mode (added after the in-app test below) is NOT yet run inside
+OrcaSlicer.** It is covered by the unit tests and was run against the live
+FabRouter server with the bundled file and a fake `orca` module (a 20 mm cube
+prints, a 0.6 mm plate warns for a 0.4 mm nozzle, a 250 mm bar does not fit a
+180 mm printer and gets an FDM price plus print services). The settings call
+`orca.host.preset_bundle().full_config_value(key)` was checked against the
+v2.5.4 source (`src/slic3r/plugin/host/PluginHostApp.cpp` and
+`PluginHostPresets.cpp`), which returns OrcaSlicer's serialized string
+(`"0x0,256x0,256x256,0x256"`), but not yet called from the real app.
+
+**Run inside a real OrcaSlicer 2.5.4 (macOS arm64), 2026-12-19 (print-shop flow):**
 - The bundled file installs through Plugins -> Install local plugin, asks for
   network access to the FabRouter URL only, activates, and lists the script
   "FabRouter: Check & Price (3D Printing)" with a Run button.
@@ -143,7 +168,7 @@ the bundled file, against a fake `orca` module shaped like the API above.
 - No plate filter: the API has `Model.current_plate_index` but no way to tell
   which plate an object is on, so every printable instance in the model is
   exported. Modifiers, support blockers and negative volumes are skipped.
-- The FabRouter calls run on the UI thread after you click "Check & price",
+- The FabRouter calls run on the UI thread after you click "Check",
   so OrcaSlicer is unresponsive for the few seconds they take. Moving them to
   a thread would need the `threading` permission.
 - Not tested on Windows or Linux.

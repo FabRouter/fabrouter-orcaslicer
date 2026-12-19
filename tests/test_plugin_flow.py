@@ -92,8 +92,14 @@ def make_orca(objects: list) -> types.ModuleType:
     return orca
 
 
-def load_plugin(monkeypatch, objects: list, bundled: bool = False):
+THIN_FIN = [{"code": "THIN_WALL", "severity": "error", "value_mm": 0.4, "message": "fin <b>0.4 mm</b>", "fix": "thicken"}]
+
+
+def load_plugin(monkeypatch, objects: list, bundled: bool = False, fdm_issues: list | None = None, config: dict | None = None):
     orca = make_orca(objects)
+    if config is not None:
+        orca.host.preset_bundle = lambda: types.SimpleNamespace(full_config_value=lambda key: config.get(key))
+    fdm_issues = THIN_FIN if fdm_issues is None else fdm_issues
     monkeypatch.setitem(sys.modules, "orca", orca)
     if bundled:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -110,8 +116,8 @@ def load_plugin(monkeypatch, objects: list, bundled: bool = False):
 
     def check_part(process, step_base64, base_url):
         calls.append(("check_part", process, len(step_base64)))
-        return {"ok": process != "fdm", "issues": [] if process != "fdm" else
-                [{"code": "THIN_WALL", "severity": "error", "message": "fin <b>0.4 mm</b>", "fix": "thicken"}]}
+        issues = fdm_issues if process == "fdm" else []
+        return {"ok": not any(i["severity"] == "error" for i in issues), "issues": issues}
 
     def estimate_cost(process, step_base64, quantity, country, base_url):
         calls.append(("estimate_cost", process, quantity, country))
@@ -138,8 +144,8 @@ def test_nothing_is_sent_until_submit(monkeypatch):
 
 
 @pytest.mark.parametrize("payload", [
-    {"process": "fdm", "quantity": "3", "country": "in"},
-    '{"process": "fdm", "quantity": "3", "country": "in"}',
+    {"mode": "shop", "process": "fdm", "quantity": "3", "country": "in"},
+    '{"mode": "shop", "process": "fdm", "quantity": "3", "country": "in"}',
 ])
 def test_submit_checks_prices_and_shows_results(monkeypatch, payload):
     plugin, ui, calls = load_plugin(monkeypatch, [types.SimpleNamespace(instances=lambda: [Instance()], volumes=lambda: [Part()])])
@@ -183,7 +189,7 @@ def test_bundled_single_file_runs_the_same_flow(monkeypatch):
         monkeypatch, [types.SimpleNamespace(instances=lambda: [Instance()], volumes=lambda: [Part()])], bundled=True
     )
     plugin.FabRouterCheckAndPrice().execute()
-    ui.windows[0].submit({"process": "sls_mjf", "quantity": 2, "country": "DE"})
+    ui.windows[0].submit({"mode": "shop", "process": "sls_mjf", "quantity": 2, "country": "DE"})
     assert ("estimate_cost", "sls_mjf", 2, "DE") in calls
     assert "15.00-29.16 USD" in ui.windows[0].posted[0]
 
@@ -192,3 +198,79 @@ def test_lead_time_range_is_formatted(monkeypatch):
     plugin, _, _ = load_plugin(monkeypatch, [])
     out = plugin._price_html({"currency": "USD", "unit_price": [1, 2], "total": [5, 10], "lead_time_business_days": [2, 6]})
     assert "(business days):</b> 2-6" in out
+
+
+def cube_model():
+    return [types.SimpleNamespace(instances=lambda: [Instance()], volumes=lambda: [Part()])]
+
+
+def test_home_mode_is_the_default_with_detected_printer(monkeypatch):
+    config = {"printable_area": "0x0,180x0,180x180,0x180", "printable_height": "180", "nozzle_diameter": "0.4,0.4"}
+    plugin, ui, _ = load_plugin(monkeypatch, cube_model(), config=config)
+    plugin.FabRouterCheckAndPrice().execute()
+    page = ui.windows[0].html
+    assert '<option value="home" selected>' in page
+    assert 'id="bed_x" type="number" min="1" step="any" value="180"' in page
+    assert 'id="nozzle" type="number" min="0.1" step="any" value="0.4"' in page
+    assert "Read from the printer selected in OrcaSlicer." in page
+
+
+def test_home_mode_falls_back_to_editable_defaults(monkeypatch):
+    plugin, ui, _ = load_plugin(monkeypatch, cube_model())
+    plugin.FabRouterCheckAndPrice().execute()
+    page = ui.windows[0].html
+    assert 'id="bed_z" type="number" min="1" step="any" value="256"' in page
+    assert "Could not read your printer" in page
+    assert "@" not in page.split("<script>")[0]
+
+
+def test_home_ok_needs_no_print_shop(monkeypatch):
+    plugin, ui, calls = load_plugin(monkeypatch, cube_model(), fdm_issues=[])
+    plugin.FabRouterCheckAndPrice().execute()
+    ui.windows[0].submit({"mode": "home", "bed_x": 180, "bed_y": 180, "bed_z": 180, "nozzle": 0.4})
+    out = ui.windows[0].posted[0]
+    assert "Prints on your printer" in out and "Get it made instead" not in out
+    assert [c[0] for c in calls] == ["check_part"]
+
+
+def test_home_one_line_wall_is_a_warning_not_a_shop_referral(monkeypatch):
+    plugin, ui, calls = load_plugin(monkeypatch, cube_model())  # 0.4 mm fin
+    plugin.FabRouterCheckAndPrice().execute()
+    ui.windows[0].submit({"mode": "home", "bed_x": 180, "bed_y": 180, "bed_z": 180, "nozzle": 0.4})
+    out = ui.windows[0].posted[0]
+    assert "Prints on your printer, with warnings" in out
+    assert "only one line wide with your 0.4 mm nozzle" in out
+    assert "Get it made instead" not in out and "estimate_cost" not in [c[0] for c in calls]
+
+
+def test_home_wall_thinner_than_nozzle_refers_to_a_shop(monkeypatch):
+    plugin, ui, calls = load_plugin(monkeypatch, cube_model())
+    plugin.FabRouterCheckAndPrice().execute()
+    ui.windows[0].submit({"mode": "home", "bed_x": 180, "bed_y": 180, "bed_z": 180, "nozzle": 0.6, "country": "in"})
+    out = ui.windows[0].posted[0]
+    assert "Will not print well on your printer" in out
+    assert "thinner than your 0.6 mm nozzle" in out
+    assert "Get it made instead" in out and ("estimate_cost", "fdm", 1, "IN") in calls
+    assert ("find_makers", "sls_mjf", "IN") in calls  # FDM fails on the fin, so the SLS fallback lists makers
+
+
+def test_home_part_bigger_than_the_bed(monkeypatch):
+    too_big = [{"code": "TOO_BIG", "severity": "error", "message": "generic envelope", "fix": "split"}]
+    plugin, ui, _ = load_plugin(monkeypatch, cube_model(), fdm_issues=too_big)  # the cube is 10 mm
+    plugin.FabRouterCheckAndPrice().execute()
+    ui.windows[0].submit({"mode": "home", "bed_x": 200, "bed_y": 200, "bed_z": 12, "nozzle": 0.4})
+    out = ui.windows[0].posted[0]
+    assert "generic envelope" not in out  # the shop envelope is replaced by the user's own printer
+    assert "Prints on your printer" in out
+    ui.windows[0].submit({"mode": "home", "bed_x": 8, "bed_y": 8, "bed_z": 200, "nozzle": 0.4})
+    assert "does not fit lying flat or on its side" in ui.windows[0].posted[1]
+
+
+@pytest.mark.parametrize("area, expected", [
+    ("0x0,256x0,256x256,0x256", (256.0, 256.0)),
+    (["-5x-5", "175x-5", "175x175", "-5x175"], (180.0, 180.0)),
+    ("", None),
+])
+def test_bed_size_parsing(monkeypatch, area, expected):
+    plugin, _, _ = load_plugin(monkeypatch, [])
+    assert plugin._bed_size(area) == expected
