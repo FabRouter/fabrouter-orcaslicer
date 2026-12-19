@@ -1,0 +1,11 @@
+[project]
+name = "fabrouter-orcaslicer"
+version = "0.1.0"
+description = "OrcaSlicer plugin + stdlib client: FabRouter manufacturability check and rough price for the current plate"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
