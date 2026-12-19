@@ -4,7 +4,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "FabRouter Manufacturability Check"
-# description = "Checks the current plate's models for 3D-printing manufacturability (FDM or SLS/MJF) and shows a rough FabRouter price. Prices are estimates, not quotes."
+# description = "Checks the printable models in your project for 3D-printing manufacturability (FDM or SLS/MJF) and shows a rough FabRouter price. Prices are estimates, not quotes."
 # author = "Virat Kota"
 # version = "0.1.0"
 # ///
@@ -101,7 +101,7 @@ OPTIONS_PAGE = """
     </div>
   </div>
   <p class="note">
-    The current plate's model will be sent to the FabRouter server as an STL
+    All printable models in this project will be sent to the FabRouter server as an STL
     file (no personal data) only after you click the button below.
   </p>
   <button id="go">Check &amp; price</button>
