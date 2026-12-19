@@ -75,10 +75,15 @@ OPTIONS_PAGE = """
   select, input { width: 100%; padding: 6px; margin-top: 4px; box-sizing: border-box; }
   .row { display: flex; gap: 12px; }
   .row > div { flex: 1; }
-  .note { color: #666; font-size: 12px; margin-top: 12px; }
+  .note { opacity: 0.7; font-size: 12px; margin-top: 12px; }
   button { margin-top: 16px; padding: 8px 14px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 8px; border: 1px solid rgba(128, 128, 128, 0.5); vertical-align: top; }
+  .error { color: #e5484d; font-weight: 600; }
+  a { color: #4ea1ff; }
 </style></head>
 <body>
+<div id="options">
   <h3>FabRouter: check &amp; price (3D printing)</h3>
   <label for="process">Process</label>
   <select id="process">
@@ -101,11 +106,20 @@ OPTIONS_PAGE = """
   </p>
   <button id="go">Check &amp; price</button>
   <p id="busy" class="note" hidden>Checking with FabRouter, this takes a few seconds&hellip;</p>
+</div>
+<div id="results"></div>
   <script>
+    // The plugin posts the results (or an error) back as an HTML fragment.
+    window.orca.onMessage(function (data) {
+      var fragment = typeof data === 'string' ? data : (data && data.html) || '';
+      document.getElementById('options').hidden = true;
+      document.getElementById('results').innerHTML = fragment +
+        '<button onclick="window.orca.close()">Close</button>';
+    });
     document.getElementById('go').addEventListener('click', function () {
       this.disabled = true;
       document.getElementById('busy').hidden = false;
-      window.orca.submit({
+      window.orca.postMessage({
         process: document.getElementById('process').value,
         quantity: document.getElementById('quantity').value,
         country: document.getElementById('country').value
@@ -121,9 +135,11 @@ OPTIONS_PAGE = """
 _open_windows: list = []
 
 
-def _show_window(page: str, title: str, width: int, height: int, on_submit=None, modal: bool = False):
-    """Open an HTML window with ``orca.host.ui.create_window``. The page's
-    ``window.orca.submit(obj)`` calls ``on_submit(obj)`` on the UI thread.
+def _show_window(page: str, title: str, width: int, height: int, on_message=None):
+    """Open a modeless HTML window with ``orca.host.ui.create_window``. The
+    page's ``window.orca.postMessage(obj)`` calls ``on_message(obj)`` on the UI
+    thread, and ``window.post(x)`` reaches the page's ``window.orca.onMessage``.
+    (``window.orca.submit`` is not used: it closes the window.)
     """
     ui = orca.host.ui
     window = ui.create_window(
@@ -131,9 +147,9 @@ def _show_window(page: str, title: str, width: int, height: int, on_submit=None,
         title=title,
         width=width,
         height=height,
-        on_submit=on_submit,
+        on_message=on_message,
         on_close=lambda *_: _forget(window_ref),
-        style=ui.WINDOW_MODAL if modal else ui.WINDOW_MODELESS,
+        style=ui.WINDOW_MODELESS,
     )
     window_ref = window
     _open_windows.append(window)
@@ -143,17 +159,6 @@ def _show_window(page: str, title: str, width: int, height: int, on_submit=None,
 def _forget(window) -> None:
     if window in _open_windows:
         _open_windows.remove(window)
-
-
-def _close(window) -> None:
-    try:
-        is_open = window.is_open
-        if callable(is_open):
-            is_open = is_open()
-        if is_open:
-            window.close()
-    except Exception:
-        pass  # already gone; nothing to clean up
 
 
 def _as_options(data) -> dict | None:
@@ -240,7 +245,10 @@ def _price_html(cost: dict | None) -> str:
         if isinstance(total, list) and len(total) == 2
         else html.escape(str(total))
     )
-    lead_str = html.escape(str(lead)) if lead else "unknown"
+    if isinstance(lead, list) and len(lead) == 2:
+        lead_str = f"{lead[0]}-{lead[1]}"
+    else:
+        lead_str = html.escape(str(lead)) if lead else "unknown"
     return (
         f"<p><b>Unit price:</b> {unit_str} {currency} &nbsp; "
         f"<b>Order total:</b> {total_str} {currency} &nbsp; "
@@ -280,22 +288,13 @@ def _render_results_html(
         alt_status = "PASS" if (alt_check or {}).get("ok") else "FAIL"
         alt_section = (
             f"<hr><h3>Suggested alternative: {html.escape(alt_process)} ({alt_status})</h3>"
-            f"<table border='1' cellpadding='4' cellspacing='0'><tr><th>Severity</th><th>Message</th><th>Fix</th></tr>"
+            f"<table><tr><th>Severity</th><th>Message</th><th>Fix</th></tr>"
             f"{_issue_rows_html((alt_check or {}).get('issues', []))}</table>"
             f"{_price_html(alt_cost)}{_makers_html(makers)}"
         )
     return f"""
-<!doctype html>
-<html>
-<head><meta charset="utf-8"><style>
-  body {{ font-family: -apple-system, Segoe UI, sans-serif; padding: 16px; font-size: 13px; }}
-  table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
-  th, td {{ text-align: left; padding: 4px 8px; }}
-  .note {{ color: #666; font-size: 12px; margin-top: 16px; }}
-</style></head>
-<body>
   <h3>FabRouter: {html.escape(process)} -- {status}</h3>
-  <table border="1" cellpadding="4" cellspacing="0">
+  <table>
     <tr><th>Severity</th><th>Message</th><th>Fix</th></tr>
     {_issue_rows_html(check.get("issues", []))}
   </table>
@@ -307,8 +306,6 @@ def _render_results_html(
     hosted FabRouter server (vbottechnologies.com); result files there expire
     after about 24 hours. See the plugin's README for details.
   </p>
-</body>
-</html>
 """
 
 
@@ -321,28 +318,25 @@ class FabRouterCheckAndPrice(orca.script.ScriptPluginCapabilityBase):
     def execute(self):
         state: dict = {}
 
-        def on_submit(data) -> None:
+        def on_message(data) -> None:
             options = _as_options(data)
             if options is None:
                 return
-            try:
-                _run_check(options)
-            finally:
-                _close(state["window"])
+            # Results go back into this window: in OrcaSlicer 2.5.4 a second window
+            # opened from a page callback stays blank.
+            state["window"].post(_run_check(options))
 
-        state["window"] = _show_window(
-            OPTIONS_PAGE, "FabRouter", 480, 440, on_submit=on_submit, modal=True
-        )
+        state["window"] = _show_window(OPTIONS_PAGE, "FabRouter", 680, 600, on_message=on_message)
         return orca.ExecutionResult.success("FabRouter options opened")
 
 
-def _error(text: str, icon: str = "error") -> None:
-    orca.host.ui.message(text, title="FabRouter", buttons="ok", icon=icon)
+def _error(text: str) -> str:
+    return f"<h3>FabRouter</h3><p class='error'>{html.escape(text)}</p>"
 
 
-def _run_check(options: dict) -> None:
-    """Export the model, call FabRouter and open the results window. Runs only
-    after the user clicked "Check & price" in the options window.
+def _run_check(options: dict) -> str:
+    """Export the model and call FabRouter; return the results (or an error) as
+    an HTML fragment. Runs only after the user clicked "Check & price".
     """
     process = str(options.get("process") or "fdm")
     if process not in ("fdm", "sls_mjf"):
@@ -356,16 +350,13 @@ def _run_check(options: dict) -> None:
     try:
         stl_bytes = _export_model_stl_bytes()
     except Exception as exc:  # the model graph can fail in ways the API does not enumerate
-        _error(f"Could not read the current model: {exc}")
-        return
+        return _error(f"Could not read the current model: {exc}")
 
     if len(stl_bytes) > fx.MAX_STEP_BYTES:
-        _error(
+        return _error(
             f"The exported mesh is {len(stl_bytes) / 1e6:.2f} MB, over FabRouter's 3 MB limit. "
-            "Simplify or split the model and try again.",
-            icon="warning",
+            "Simplify or split the model and try again."
         )
-        return
 
     step_b64 = fx.to_base64(stl_bytes)
 
@@ -379,8 +370,7 @@ def _run_check(options: dict) -> None:
             base_url=FABROUTER_URL,
         )
     except fx.FabRouterError as exc:
-        _error(f"FabRouter request failed: {exc}")
-        return
+        return _error(f"FabRouter request failed: {exc}")
 
     alt_process = None
     alt_check = None
@@ -404,8 +394,7 @@ def _run_check(options: dict) -> None:
         except fx.FabRouterError:
             pass  # the main FDM result still shows even if the sls_mjf suggestion fails
 
-    html_out = _render_results_html(process, check, cost, alt_process, alt_check, alt_cost, makers)
-    _show_window(html_out, "FabRouter results", 680, 600)
+    return _render_results_html(process, check, cost, alt_process, alt_check, alt_cost, makers)
 
 
 @orca.plugin

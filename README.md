@@ -1,10 +1,12 @@
 # orca-fabrouter
 
-An OrcaSlicer plugin that sends the current plate's model to
+An OrcaSlicer plugin that sends the model loaded in OrcaSlicer to
 [FabRouter](https://github.com/FabRouter/fabrouter) for a 3D-printing
 manufacturability check (FDM or SLS/MJF) and a rough price, and shows the
-result in a dialog. Nothing is sent anywhere until the user clicks a
+result in the same window. Nothing is sent anywhere until the user clicks a
 button.
+
+![FabRouter results in OrcaSlicer 2.5.4 for a block with a 0.4 mm fin](docs/orcaslicer-results.jpg)
 
 ## What it does
 
@@ -46,6 +48,8 @@ permission prompt naming the one network target the plugin declares
 `orca.request_permissions(network_http=[...])`) -- accept it or the
 plugin fails to load. No other permission (filesystem, process, sockets)
 is requested.
+On first activation OrcaSlicer installs `numpy` for the plugin (declared
+in its metadata), which takes a few seconds.
 
 To run it: tick the plugin to activate it, expand its row, and click the
 Run arrow on "FabRouter: Check & Price (3D Printing)".
@@ -86,6 +90,8 @@ tests/
   test_stl_export.py      unit tests for the STL writer and matrix math
   test_build_plugin.py    the bundled single-file output stays valid + shim-free
   test_plugin_flow.py     the plugin's options -> check -> results flow, against a fake orca module
+docs/
+  orcaslicer-results.jpg  the results window in OrcaSlicer 2.5.4
   test_client_live.py     OPT-IN: real call to the hosted server (FABROUTER_LIVE=1)
 dist/
   fabrouter_orcaslicer_plugin.py   generated; this is the file you side-load
@@ -95,7 +101,7 @@ dist/
 
 ```bash
 python3 -m pytest -q
-# 31 passed, 2 skipped   (the 2 skipped are the opt-in live test)
+# 32 passed, 2 skipped   (the 2 skipped are the opt-in live test)
 
 FABROUTER_LIVE=1 python3 -m pytest tests/test_client_live.py -v
 # makes one real call to the hosted FabRouter server with a generated STL cube
@@ -107,23 +113,28 @@ FABROUTER_LIVE=1 python3 -m pytest tests/test_client_live.py -v
 - The bundled file installs through Plugins -> Install local plugin, asks for
   network access to the FabRouter URL only, activates, and lists the script
   "FabRouter: Check & Price (3D Printing)" with a Run button.
-- That run found two bugs, both fixed and now covered by tests: the bundle
-  had a `from __future__` import in the middle of the file (it failed to
-  load), and the plugin called `orca.host.ui.show_dialog`, which this
-  OrcaSlicer does not have.
+- End to end on a 40 x 30 x 25 mm block with a 0.4 mm fin: OrcaSlicer
+  installed numpy from the metadata by itself (with its bundled `uv`), the
+  options window opened, and "Check & price" (FDM, quantity 5, US) showed the
+  thin-wall failure with its fix, the FDM price and lead time, the SLS/MJF
+  check and price, and five SLS/MJF makers, in the same window. Close works.
+- Those runs found and fixed four bugs, now covered by tests: a
+  `from __future__` import in the middle of the bundle (it failed to load);
+  `orca.host.ui.show_dialog`, which does not exist; `window.orca.submit`,
+  which closes the window, so results posted to it were lost; and a second
+  window opened from a page callback, which stays blank. Results are now
+  posted back into the one window with `window.post()`.
 - The orca API the plugin uses was read from inside the app (`dir()` and
   docstrings of the `orca` module): `orca.host.ui.create_window(html, title=,
-  width=, height=, on_submit=, on_close=, style=)` with
-  `WINDOW_MODAL`/`WINDOW_MODELESS`, the page-side `window.orca.submit(obj)`,
-  `orca.host.ui.message(...)`, `model().objects()` -> `volumes()` /
+  width=, height=, on_message=, on_close=, style=)`, the page-side
+  `window.orca.postMessage(obj)` / `window.orca.onMessage(cb)`,
+  `UiWindow.post(payload)`, `model().objects()` -> `volumes()` /
   `instances()`, `ModelVolume.is_model_part()`, `ModelInstance.is_printable()`,
   4x4 `matrix()`, and `TriangleMesh.vertices()`/`triangles()`. Reading mesh
   arrays needs numpy, so the metadata declares `dependencies = ["numpy"]`.
 
-**Not yet run end to end in the app:** the options window -> check -> results
-window flow with the fixed code, and OrcaSlicer installing numpy from the
-metadata. `tests/test_plugin_flow.py` runs that flow, for both the source file
-and the bundled file, against a fake `orca` module shaped like the API above.
+`tests/test_plugin_flow.py` runs the same flow, for both the source file and
+the bundled file, against a fake `orca` module shaped like the API above.
 
 **Known limitations:**
 - No plate filter: the API has `Model.current_plate_index` but no way to tell

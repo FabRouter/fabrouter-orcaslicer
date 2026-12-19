@@ -1,5 +1,5 @@
 """Runs orca_plugin/fabrouter_plugin.py against a fake ``orca`` module shaped
-like the API OrcaSlicer 2.5.4 reports (create_window + on_submit, message,
+like the API OrcaSlicer 2.5.4 reports (create_window + on_message + post,
 model().objects() -> volumes()/instances(), 4x4 matrices). FabRouter calls are
 stubbed, so there is no network.
 """
@@ -22,6 +22,10 @@ class FakeWindow:
         self.html = html
         self.kwargs = kwargs
         self.open = True
+        self.posted: list = []
+
+    def post(self, payload) -> None:
+        self.posted.append(payload)
 
     def is_open(self) -> bool:
         return self.open
@@ -32,7 +36,7 @@ class FakeWindow:
             self.kwargs["on_close"]()
 
     def submit(self, data) -> None:
-        self.kwargs["on_submit"](data)
+        self.kwargs["on_message"](data)
 
 
 class Part:
@@ -67,7 +71,7 @@ class Instance:
 
 def make_orca(objects: list) -> types.ModuleType:
     orca = types.ModuleType("orca")
-    ui = types.SimpleNamespace(WINDOW_MODELESS=0, WINDOW_MODAL=1, windows=[], messages=[])
+    ui = types.SimpleNamespace(WINDOW_MODELESS=0, WINDOW_MODAL=1, windows=[])
 
     def create_window(html, **kwargs):
         window = FakeWindow(html, kwargs)
@@ -75,7 +79,6 @@ def make_orca(objects: list) -> types.ModuleType:
         return window
 
     ui.create_window = create_window
-    ui.message = lambda text, **kw: ui.messages.append(text) or "ok"
     orca.host = types.SimpleNamespace(ui=ui, model=lambda: types.SimpleNamespace(objects=lambda: objects))
     orca.script = types.SimpleNamespace(ScriptPluginCapabilityBase=object)
     orca.base = object
@@ -127,8 +130,10 @@ def load_plugin(monkeypatch, objects: list, bundled: bool = False):
 def test_nothing_is_sent_until_submit(monkeypatch):
     plugin, ui, calls = load_plugin(monkeypatch, [types.SimpleNamespace(instances=lambda: [Instance()], volumes=lambda: [Part()])])
     plugin.FabRouterCheckAndPrice().execute()
-    assert len(ui.windows) == 1 and ui.windows[0].kwargs["style"] == ui.WINDOW_MODAL
-    assert "window.orca.submit(" in ui.windows[0].html
+    assert len(ui.windows) == 1 and ui.windows[0].kwargs["style"] == ui.WINDOW_MODELESS
+    assert "window.orca.postMessage(" in ui.windows[0].html
+    assert "window.orca.submit(" not in ui.windows[0].html  # submit closes the window
+    assert "window.orca.onMessage(" in ui.windows[0].html
     assert calls == []
 
 
@@ -143,12 +148,15 @@ def test_submit_checks_prices_and_shows_results(monkeypatch, payload):
     options.submit(payload)
     assert ("estimate_cost", "fdm", 3, "IN") in calls
     assert ("find_makers", "sls_mjf", "IN") in calls  # FDM failed, so SLS/MJF is suggested
-    assert not options.open
-    results = ui.windows[1]
-    assert results.kwargs["style"] == ui.WINDOW_MODELESS
-    assert "15.00-29.16 USD" in results.html
-    assert "fin &lt;b&gt;0.4 mm&lt;/b&gt;" in results.html  # issue text is escaped
-    assert plugin._open_windows == [results]
+    assert len(ui.windows) == 1  # results go into the same window, not a new one
+    (results,) = options.posted
+    assert isinstance(results, str)
+    assert "15.00-29.16 USD" in results
+    assert "(business days):</b> 5" in results
+    assert "fin &lt;b&gt;0.4 mm&lt;/b&gt;" in results  # issue text is escaped
+    assert plugin._open_windows == [options]
+    options.close()
+    assert plugin._open_windows == []
 
 
 def test_skips_modifiers_and_unprintable_instances(monkeypatch):
@@ -165,8 +173,9 @@ def test_empty_model_shows_a_message(monkeypatch):
     plugin, ui, calls = load_plugin(monkeypatch, [])
     plugin.FabRouterCheckAndPrice().execute()
     ui.windows[0].submit({"process": "fdm"})
-    assert calls == [] and "no printable geometry" in ui.messages[0]
-    assert len(ui.windows) == 1 and not ui.windows[0].open
+    assert calls == []
+    assert "class='error'" in ui.windows[0].posted[0]
+    assert "no printable geometry" in ui.windows[0].posted[0]
 
 
 def test_bundled_single_file_runs_the_same_flow(monkeypatch):
@@ -176,4 +185,10 @@ def test_bundled_single_file_runs_the_same_flow(monkeypatch):
     plugin.FabRouterCheckAndPrice().execute()
     ui.windows[0].submit({"process": "sls_mjf", "quantity": 2, "country": "DE"})
     assert ("estimate_cost", "sls_mjf", 2, "DE") in calls
-    assert "15.00-29.16 USD" in ui.windows[1].html
+    assert "15.00-29.16 USD" in ui.windows[0].posted[0]
+
+
+def test_lead_time_range_is_formatted(monkeypatch):
+    plugin, _, _ = load_plugin(monkeypatch, [])
+    out = plugin._price_html({"currency": "USD", "unit_price": [1, 2], "total": [5, 10], "lead_time_business_days": [2, 6]})
+    assert "(business days):</b> 2-6" in out
