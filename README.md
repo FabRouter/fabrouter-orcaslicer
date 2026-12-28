@@ -43,7 +43,17 @@ the plugin refuses with a clear message instead of sending it.
 
 Prices are **estimates, not quotes -- real prices commonly differ by ±50%.**
 
-## Install (side-load)
+## Install
+
+Subscribe to [FabRouter Manufacturability Check](https://cloud.orcaslicer.com/app/plugins/plugin-hub/15771799-80d8-401f-9546-e4ff468a7125)
+on the OrcaSlicer Plugin Hub (OrcaSlicer 2.5.4 or later). OrcaSlicer asks you to allow one network address, the
+FabRouter server.
+
+### From a file (side-load)
+
+Take `fabrouter_orcaslicer_plugin_any.py` from the
+[latest release](https://github.com/FabRouter/fabrouter-orcaslicer/releases/latest), or build it yourself.
+
 
 OrcaSlicer's local-plugin loader takes one `.py` file (or one `.whl`):
 **File -> Plugins -> Install local plugin** (in 2.5.4 the button sits at the
