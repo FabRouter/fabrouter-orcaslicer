@@ -95,7 +95,8 @@ def make_orca(objects: list) -> types.ModuleType:
 THIN_FIN = [{"code": "THIN_WALL", "severity": "error", "value_mm": 0.4, "message": "fin <b>0.4 mm</b>", "fix": "thicken"}]
 
 
-def load_plugin(monkeypatch, objects: list, bundled: bool = False, fdm_issues: list | None = None, config: dict | None = None):
+def load_plugin(monkeypatch, objects: list, bundled: bool = False, fdm_issues: list | None = None, config: dict | None = None,
+                sls_issues: list | None = None):
     orca = make_orca(objects)
     if config is not None:
         orca.host.preset_bundle = lambda: types.SimpleNamespace(full_config_value=lambda key: config.get(key))
@@ -116,7 +117,7 @@ def load_plugin(monkeypatch, objects: list, bundled: bool = False, fdm_issues: l
 
     def check_part(process, step_base64, base_url):
         calls.append(("check_part", process, len(step_base64)))
-        issues = fdm_issues if process == "fdm" else []
+        issues = fdm_issues if process == "fdm" else sls_issues or []
         return {"ok": not any(i["severity"] == "error" for i in issues), "issues": issues}
 
     def estimate_cost(process, step_base64, quantity, country, base_url):
@@ -152,7 +153,8 @@ def test_submit_checks_prices_and_shows_results(monkeypatch, payload):
     plugin.FabRouterCheckAndPrice().execute()
     options = ui.windows[0]
     options.submit(payload)
-    assert ("estimate_cost", "fdm", 3, "IN") in calls
+    assert ("estimate_cost", "sls_mjf", 3, "IN") in calls
+    assert not any(c[:2] == ("estimate_cost", "fdm") for c in calls)  # no price for a process it fails
     assert ("find_makers", "sls_mjf", "IN") in calls  # FDM failed, so SLS/MJF is suggested
     assert len(ui.windows) == 1  # results go into the same window, not a new one
     (results,) = options.posted
@@ -250,8 +252,30 @@ def test_home_wall_thinner_than_nozzle_refers_to_a_shop(monkeypatch):
     out = ui.windows[0].posted[0]
     assert "Will not print well on your printer" in out
     assert "thinner than your 0.6 mm nozzle" in out
-    assert "Get it made instead" in out and ("estimate_cost", "fdm", 1, "IN") in calls
+    assert "Get it made instead" in out and "SLS / MJF (nylon powder): can be made" in out
+    assert "FDM (plastic filament): needs changes" not in out  # already said above, for their own printer
     assert ("find_makers", "sls_mjf", "IN") in calls  # FDM fails on the fin, so the SLS fallback lists makers
+
+
+def test_home_part_no_shop_can_make_gets_no_price_or_shops(monkeypatch):
+    plugin, ui, calls = load_plugin(monkeypatch, cube_model(), sls_issues=THIN_FIN)
+    plugin.FabRouterCheckAndPrice().execute()
+    ui.windows[0].submit({"mode": "home", "bed_x": 180, "bed_y": 180, "bed_z": 180, "nozzle": 0.6})
+    out = ui.windows[0].posted[0]
+    assert "A print shop can't make it as it is either" in out
+    assert "Get it made instead" not in out and "USD" not in out and "example.com" not in out
+    assert {c[0] for c in calls} == {"check_part"}
+
+
+def test_results_use_plain_words(monkeypatch):
+    plugin, ui, _ = load_plugin(monkeypatch, cube_model())
+    plugin.FabRouterCheckAndPrice().execute()
+    ui.windows[0].submit({"mode": "shop", "process": "fdm", "quantity": 1, "country": "US"})
+    out = ui.windows[0].posted[0]
+    assert "FDM (plastic filament): needs changes first" in out and "<td>Problem</td>" in out
+    assert not any(word in out for word in ("sls_mjf", "FAIL", "PASS", "Severity"))
+    assert "(instant quote online)" in plugin._makers_html({"makers": [{"name": "A", "kind": "online_instant_quote"}]}, "FDM")
+    assert "SLS / MJF needs" in plugin._issue_rows_html([{"severity": "error", "message": "sls_mjf needs 1 mm"}])
 
 
 def test_home_part_bigger_than_the_bed(monkeypatch):

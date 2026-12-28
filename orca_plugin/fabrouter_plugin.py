@@ -5,7 +5,7 @@
 # [tool.orcaslicer.plugin]
 # name = "FabRouter Manufacturability Check"
 # description = "Checks the printable models in your project for 3D-printing manufacturability (FDM or SLS/MJF) and shows a rough FabRouter price. Prices are estimates, not quotes."
-# author = "Virat Kota"
+# author = "FabRouter"
 # version = "0.1.0"
 # ///
 """OrcaSlicer "script" plugin: FabRouter manufacturability check + rough price.
@@ -320,14 +320,26 @@ def _flag(obj, name: str, default: bool) -> bool:
     return bool(value() if callable(value) else value)
 
 
+PROCESS = {"fdm": "FDM (plastic filament)", "sls_mjf": "SLS / MJF (nylon powder)"}
+SEVERITY = {"error": "Problem", "warning": "Warning", "info": "Note"}
+
+
+KIND = {"online_instant_quote": "instant quote online", "online_quote": "quote online"}
+
+
+def _plain(text: str) -> str:
+    """The server names processes by code ("sls_mjf needs >= 1 mm"); people don't."""
+    return text.replace("sls_mjf", "SLS / MJF").replace("fdm needs", "FDM needs")
+
+
 def _issue_rows_html(issues: list) -> str:
     if not issues:
         return "<tr><td colspan='3'><em>no issues</em></td></tr>"
     rows = []
     for issue in issues:
-        severity = html.escape(str(issue.get("severity", "")))
-        message = html.escape(str(issue.get("message", "")))
-        fix = html.escape(str(issue.get("fix", "")))
+        severity = SEVERITY.get(issue.get("severity"), html.escape(str(issue.get("severity", ""))))
+        message = html.escape(_plain(str(issue.get("message", ""))))
+        fix = html.escape(_plain(str(issue.get("fix", ""))))
         rows.append(f"<tr><td>{severity}</td><td>{message}</td><td>{fix}</td></tr>")
     return "\n".join(rows)
 
@@ -353,6 +365,8 @@ def _price_html(cost: dict | None) -> str:
         lead_str = f"{lead[0]}-{lead[1]}"
     else:
         lead_str = html.escape(str(lead)) if lead else "unknown"
+    if unit == total:  # one part
+        return f"<p><b>Price for one:</b> {unit_str} {currency} &nbsp; <b>Lead time (business days):</b> {lead_str}</p>"
     return (
         f"<p><b>Unit price:</b> {unit_str} {currency} &nbsp; "
         f"<b>Order total:</b> {total_str} {currency} &nbsp; "
@@ -360,13 +374,14 @@ def _price_html(cost: dict | None) -> str:
     )
 
 
-def _makers_html(makers: dict | None, label: str = "SLS/MJF") -> str:
+def _makers_html(makers: dict | None, label: str) -> str:
     if not makers or not makers.get("makers"):
         return ""
     rows = []
     for maker in makers["makers"][:5]:
         name = html.escape(str(maker.get("name", "")))
-        kind = html.escape(str(maker.get("kind", "")))
+        kind = str(maker.get("kind", ""))
+        kind = html.escape(KIND.get(kind, kind.replace("_", " ")))
         url = html.escape(str(maker.get("url", "")))
         rows.append(f"<li><b>{name}</b> ({kind}) -- <a href='{url}'>{url}</a></li>")
     return f"<h4>{label} print services</h4><ul>" + "\n".join(rows) + "</ul>"
@@ -382,40 +397,22 @@ PRICE_NOTE = """<p class="note">
   </p>""" + SENT_NOTE
 
 
-def _render_results_html(
-    process: str,
-    check: dict,
-    cost: dict | None,
-    alt_process: str | None,
-    alt_check: dict | None,
-    alt_cost: dict | None,
-    makers: dict | None,
-) -> str:
-    status = "PASS" if check.get("ok") else "FAIL"
-    warn_or_info = any(
-        i.get("severity") in ("warning", "info") for i in check.get("issues", [])
-    )
-    if status == "PASS" and warn_or_info:
-        status = "WARN"
-    alt_section = ""
-    if alt_process:
-        alt_status = "PASS" if (alt_check or {}).get("ok") else "FAIL"
-        alt_section = (
-            f"<hr><h3>Suggested alternative: {html.escape(alt_process)} ({alt_status})</h3>"
-            f"<table><tr><th>Severity</th><th>Message</th><th>Fix</th></tr>"
-            f"{_issue_rows_html((alt_check or {}).get('issues', []))}</table>"
-            f"{_price_html(alt_cost)}{_makers_html(makers)}"
-        )
-    return f"""
-  <h3>FabRouter: {html.escape(process)} -- {status}</h3>
-  <table>
-    <tr><th>Severity</th><th>Message</th><th>Fix</th></tr>
-    {_issue_rows_html(check.get("issues", []))}
-  </table>
-  {_price_html(cost)}
-  {alt_section}
-  {PRICE_NOTE}
-"""
+def _issues_table_html(issues: list) -> str:
+    if not issues:
+        return ""
+    return f"<table><tr><th></th><th>What we found</th><th>Fix</th></tr>{_issue_rows_html(issues)}</table>"
+
+
+def _process_html(process: str, check: dict, cost: dict | None, makers: dict | None) -> str:
+    """One process: the verdict, what was found, and (only when it can be made) the price and who makes it."""
+    name = html.escape(PROCESS.get(process, process))
+    issues = check.get("issues", [])
+    if not check.get("ok"):
+        return f"<h3 class='error'>{name}: needs changes first</h3>{_issues_table_html(issues)}"
+    warned = any(i.get("severity") == "warning" for i in issues)
+    verdict = "can be made, with warnings" if warned else "can be made"
+    return (f"<h3 class='{'warn' if warned else 'ok'}'>{name}: {verdict}</h3>{_issues_table_html(issues)}"
+            f"{_price_html(cost)}{_makers_html(makers, name)}")
 
 
 class FabRouterCheckAndPrice(orca.script.ScriptPluginCapabilityBase):
@@ -500,10 +497,7 @@ def _home_verdict(issues: list[dict]) -> tuple[str, str]:
 def _render_home_html(issues: list[dict], printer: dict, source: str) -> str:
     css, verdict = _home_verdict(issues)
     volume = " x ".join(_num(printer[k]) for k in ("bed_x", "bed_y", "bed_z"))
-    table = (
-        "<table><tr><th>Severity</th><th>Message</th><th>Fix</th></tr>"
-        f"{_issue_rows_html(issues)}</table>" if issues else ""
-    )
+    table = _issues_table_html(issues)
     return (
         f"<h3 class='{css}'>{html.escape(verdict)}</h3>"
         f"<p class='note'>Checked against a {volume} mm build volume and a {_num(printer['nozzle'])} mm "
@@ -547,52 +541,46 @@ def _run_check(options: dict) -> str:
     home = _render_home_html(issues, printer, "your settings")
     if _home_verdict(issues)[0] != "error":
         return home + SENT_NOTE
-    return home + "<hr><h3>Get it made instead</h3>" + _shop_results(step_b64, "fdm", 1, country, makers=True)
+    return home + "<hr>" + _shop_results(step_b64, "fdm", 1, country, home=True)
 
 
-def _shop_results(step_b64: str, process: str, quantity: int, country: str, makers: bool = False) -> str:
+def _checked(step_b64: str, process: str, quantity: int, country: str) -> tuple[dict, dict | None, dict | None]:
+    """The check for one process, with a price and makers only when the part passes it: a price for a part that
+    can't be made as it is would mislead."""
+    check = fx.check_part(process=process, step_base64=step_b64, base_url=FABROUTER_URL)
+    if not check.get("ok"):
+        return check, None, None
+    cost = fx.estimate_cost(process=process, step_base64=step_b64, quantity=quantity, country=country,
+                            base_url=FABROUTER_URL)
     try:
-        check = fx.check_part(process=process, step_base64=step_b64, base_url=FABROUTER_URL)
-        cost = fx.estimate_cost(
-            process=process,
-            step_base64=step_b64,
-            quantity=quantity,
-            country=country,
-            base_url=FABROUTER_URL,
-        )
+        makers = fx.find_makers(process=process, country=country, quantity=quantity, base_url=FABROUTER_URL)
+    except fx.FabRouterError:
+        makers = None  # the check and price still stand without the list of services
+    return check, cost, makers
+
+
+def _shop_results(step_b64: str, process: str, quantity: int, country: str, home: bool = False) -> str:
+    """What a print shop could do with the part. ``home``: shown below a home-printer result that failed."""
+    try:
+        first = _checked(step_b64, process, quantity, country)
     except fx.FabRouterError as exc:
         return _error(f"FabRouter request failed: {exc}")
-
-    alt_process = None
-    alt_check = None
-    alt_cost = None
-    want_makers = makers
-    makers = None
-    oversize = any(i.get("code") == "TOO_BIG" for i in check.get("issues", []))
-    if process == "fdm" and (not check.get("ok") or oversize):
-        alt_process = "sls_mjf"
+    sections = [(process, *first)]
+    if process == "fdm" and not first[0].get("ok"):
         try:
-            alt_check = fx.check_part(process=alt_process, step_base64=step_b64, base_url=FABROUTER_URL)
-            alt_cost = fx.estimate_cost(
-                process=alt_process,
-                step_base64=step_b64,
-                quantity=quantity,
-                country=country,
-                base_url=FABROUTER_URL,
-            )
-            makers = fx.find_makers(
-                process=alt_process, country=country, quantity=quantity, base_url=FABROUTER_URL
-            )
+            sections.append(("sls_mjf", *_checked(step_b64, "sls_mjf", quantity, country)))
         except fx.FabRouterError:
-            pass  # the main FDM result still shows even if the sls_mjf suggestion fails
-
-    if want_makers and alt_process is None:
-        try:
-            makers = fx.find_makers(process=process, country=country, quantity=quantity, base_url=FABROUTER_URL)
-        except fx.FabRouterError:
-            makers = None
-        return _render_results_html(process, check, cost, None, None, None, None) + _makers_html(makers, "FDM")
-    return _render_results_html(process, check, cost, alt_process, alt_check, alt_cost, makers)
+            pass  # the FDM result still shows even if the second process could not be checked
+    possible = [x for x in sections if x[1].get("ok")]
+    if home:
+        if not possible:
+            return ("<h3>A print shop can't make it as it is either</h3><p>"
+                    + " and ".join(html.escape(PROCESS[x[0]]) for x in sections)
+                    + (" both need" if len(sections) > 1 else " needs")
+                    + " it changed too. Fix the problems above in your CAD tool, then check again.</p>" + SENT_NOTE)
+        sections = possible
+    title = "<h3>Get it made instead</h3>" if home else ""
+    return title + "<hr>".join(_process_html(*x) for x in sections) + (PRICE_NOTE if possible else SENT_NOTE)
 
 
 @orca.plugin
