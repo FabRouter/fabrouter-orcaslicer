@@ -5,7 +5,7 @@
 # [tool.orcaslicer.plugin]
 # name = "FabRouter Manufacturability Check"
 # description = "Checks the printable models in your project for 3D-printing manufacturability (FDM or SLS/MJF) and shows a rough FabRouter price. Prices are estimates, not quotes."
-# author = "Virat Kota"
+# author = "FabRouter"
 # version = "0.1.0"
 # ///
 """OrcaSlicer "script" plugin: FabRouter manufacturability check + rough price.
