@@ -6,7 +6,7 @@ not, who can?". It sends the model loaded in OrcaSlicer to
 manufacturability check and shows the result in the same window. Nothing is
 sent anywhere until the user clicks a button.
 
-![FabRouter results in OrcaSlicer 2.5.4 for a block with a 0.4 mm fin](docs/orcaslicer-results.jpg)
+![FabRouter results in OrcaSlicer 2.5.5 for a part too big for the printer](docs/orcaslicer-results.jpg)
 
 ## What it does
 
@@ -28,13 +28,14 @@ The options window has two modes.
      wall under two nozzle widths is a warning (one line, weak);
    - other FDM issues (overhangs, small holes and so on) are shown as they are.
 4. Shows "Prints on your printer", "...with warnings" or "Will not print well
-   on your printer". Only in the last case does it add a print-shop section:
-   FDM price for one part in your country, an SLS/MJF fallback if FDM fails,
-   and print services that ship there.
+   on your printer". Only in the last case does it look at print shops: if
+   one can make the part as it is (FDM first, then SLS/MJF), you see a price
+   for one and the services that ship to your country. If none can, it says so
+   and shows no price.
 
 **By a print shop**: the original flow. Pick FDM or SLS/MJF, a quantity and
-your country; it shows the check, a rough price and lead time, and if FDM
-fails or the part is oversize, an SLS/MJF check, price and makers.
+your country; it shows the check and, if the part passes, a rough price, lead
+time and print services. If FDM fails, SLS/MJF is checked too.
 
 **Export**: reads the model through the `orca.host` plugin API and builds a
 binary STL in world coordinates, in pure Python. Over FabRouter's 3 MB limit,
@@ -107,7 +108,7 @@ tests/
   test_build_plugin.py    the bundled single-file output stays valid + shim-free
   test_plugin_flow.py     the plugin's options -> check -> results flow, against a fake orca module
 docs/
-  orcaslicer-results.jpg  the results window in OrcaSlicer 2.5.4
+  orcaslicer-results.jpg  the results window in OrcaSlicer 2.5.5
   icon.png                plugin icon (the FabRouter logo)
   test_client_live.py     OPT-IN: real call to the hosted server (FABROUTER_LIVE=1)
 dist/
@@ -127,15 +128,15 @@ FABROUTER_LIVE=1 python3 -m pytest tests/test_client_live.py -v
 
 ## What is verified vs. unverified
 
-**Home-printer mode (added after the in-app test below) is NOT yet run inside
-OrcaSlicer.** It is covered by the unit tests and was run against the live
-FabRouter server with the bundled file and a fake `orca` module (a 20 mm cube
-prints, a 0.6 mm plate warns for a 0.4 mm nozzle, a 250 mm bar does not fit a
-180 mm printer and gets an FDM price plus print services). The settings call
-`orca.host.preset_bundle().full_config_value(key)` was checked against the
-v2.5.4 source (`src/slic3r/plugin/host/PluginHostApp.cpp` and
-`PluginHostPresets.cpp`), which returns OrcaSlicer's serialized string
-(`"0x0,256x0,256x256,0x256"`), but not yet called from the real app.
+**Run inside a real OrcaSlicer 2.5.5 (macOS arm64), 2026-12-28 (home-printer mode):**
+- With a Bambu Lab A1 mini selected, the window opened with that printer's own
+  180 x 180 x 180 mm build volume and 0.4 mm nozzle.
+- A plain 40 x 30 x 12 mm block: "Prints on your printer".
+- A block with a 0.3 mm fin: the wall is reported as thinner than the nozzle,
+  and no price or print service is offered, because FDM and SLS/MJF shops
+  can't make it as it is either.
+- The plain block against a printer set to 20 mm: does not fit, with an FDM
+  price for one and print services that ship to the chosen country.
 
 **Run inside a real OrcaSlicer 2.5.4 (macOS arm64), 2026-12-19 (print-shop flow):**
 - The bundled file installs through Plugins -> Install local plugin, asks for
